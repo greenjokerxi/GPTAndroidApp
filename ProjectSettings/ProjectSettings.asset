@@ -1,0 +1,23 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!129 &1
+PlayerSettings:
+  m_ObjectHideFlags: 0
+  productGUID: 46f0f6b22e2449f59cb2a4e93d0c717f
+  AndroidProfiler: 0
+  companyName: GreenJokerXI
+  productName: Brew & Bullets
+  defaultScreenWidth: 1080
+  defaultScreenHeight: 1920
+  m_StereoRenderingPath: 0
+  m_ActiveColorSpace: 0
+  applicationIdentifier:
+    Android: com.greenjokerxi.brewandbullets
+  bundleVersion: 0.1.0
+  AndroidBundleVersionCode: 1
+  AndroidMinSdkVersion: 23
+  AndroidTargetSdkVersion: 0
+  allowedAutorotateToPortrait: 1
+  allowedAutorotateToPortraitUpsideDown: 0
+  allowedAutorotateToLandscapeRight: 0
+  allowedAutorotateToLandscapeLeft: 0
