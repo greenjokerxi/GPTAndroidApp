@@ -1,243 +1,226 @@
-using System;
 using UnityEngine;
 
 namespace BrewAndBullets
 {
-    public enum DistrictOwner { Neutral, Player, Rival }
-
-    [Serializable]
-    public sealed class CampaignState
-    {
-        public int money = 100;
-        public int beer = 30;
-        public int ammo = 30;
-        public int marketLevel = 1;
-        public int breweryLevel = 1;
-        public int armoryLevel = 1;
-        public DistrictOwner[] districts = new DistrictOwner[9];
-        public float raidCountdown = 35f;
-
-        public CampaignState()
-        {
-            districts[4] = DistrictOwner.Player;
-            districts[0] = DistrictOwner.Rival;
-            districts[2] = DistrictOwner.Rival;
-            districts[6] = DistrictOwner.Rival;
-            districts[8] = DistrictOwner.Rival;
-        }
-
-        public int OwnedCount
-        {
-            get
-            {
-                int result = 0;
-                foreach (DistrictOwner owner in districts)
-                    if (owner == DistrictOwner.Player) result++;
-                return result;
-            }
-        }
-
-        public int UpgradeCost(int level) => 75 * level;
-
-        public bool TrySpend(int moneyCost, int beerCost, int ammoCost)
-        {
-            if (money < moneyCost || beer < beerCost || ammo < ammoCost) return false;
-            money -= moneyCost;
-            beer -= beerCost;
-            ammo -= ammoCost;
-            return true;
-        }
-    }
-
     public sealed class BrewBulletsGame : MonoBehaviour
     {
-        private const string SaveKey = "brew_bullets_campaign_v1";
-        private CampaignState state;
+        public CampaignState State { get; private set; }
+        public BrewBulletsUI UI { get; private set; }
+        public GameFeedback Feedback { get; private set; }
+
         private float productionClock;
-        private string message = "Capture the city. Keep the taps flowing.";
-        private float messageUntil;
-        private GUIStyle titleStyle;
-        private GUIStyle resourceStyle;
-        private GUIStyle buttonStyle;
-        private GUIStyle labelStyle;
-        private Texture2D panelTexture;
+        private float raidClock = 55f;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void StartGame()
         {
-            if (FindObjectOfType<BrewBulletsGame>() == null)
-                new GameObject("Brew & Bullets").AddComponent<BrewBulletsGame>();
+            if (FindAnyObjectByType<BrewBulletsGame>() == null)
+                new GameObject("Brew & Bullets 1.1").AddComponent<BrewBulletsGame>();
         }
 
         private void Awake()
         {
             Application.targetFrameRate = 60;
             Screen.orientation = ScreenOrientation.Portrait;
-            string saved = PlayerPrefs.GetString(SaveKey, string.Empty);
-            state = string.IsNullOrEmpty(saved) ? new CampaignState() : JsonUtility.FromJson<CampaignState>(saved);
-            if (state == null || state.districts == null || state.districts.Length != 9) state = new CampaignState();
+            State = CampaignSave.Load();
+            Feedback = gameObject.AddComponent<GameFeedback>();
+            UI = gameObject.AddComponent<BrewBulletsUI>();
+            UI.Initialize(this);
         }
 
         private void Update()
         {
-            productionClock += Time.deltaTime;
-            state.raidCountdown -= Time.deltaTime;
-            if (productionClock >= 1f)
+            productionClock += Time.unscaledDeltaTime;
+            raidClock -= Time.unscaledDeltaTime;
+            if (productionClock >= 5f)
             {
-                productionClock -= 1f;
-                int territoryBonus = Mathf.Max(0, state.OwnedCount - 1);
-                state.money += state.marketLevel + territoryBonus;
-                state.beer += state.breweryLevel + territoryBonus / 2;
-                state.ammo += state.armoryLevel + territoryBonus / 2;
+                productionClock -= 5f;
+                ProduceResources();
             }
-
-            if (state.raidCountdown <= 0f)
+            if (raidClock <= 0f)
             {
-                ResolveRaid();
-                state.raidCountdown = UnityEngine.Random.Range(30f, 46f);
-                Save();
+                raidClock = Mathf.Lerp(70f, 42f, State.heat / 100f);
+                ResolveRivalMove();
             }
         }
 
-        private void ResolveRaid()
+        private void ProduceResources()
         {
-            int defenseCost = 6 + state.OwnedCount * 2;
-            if (state.ammo >= defenseCost)
-            {
-                state.ammo -= defenseCost;
-                Notify("Raid repelled! -" + defenseCost + " ammunition");
-                return;
-            }
-
-            for (int i = state.districts.Length - 1; i >= 0; i--)
-            {
-                if (i != 4 && state.districts[i] == DistrictOwner.Player)
-                {
-                    state.districts[i] = DistrictOwner.Rival;
-                    Notify("A rival reclaimed a district. Stock more ammunition!");
-                    return;
-                }
-            }
-            Notify("The headquarters held, but the raid halted production.");
-        }
-
-        private void OnGUI()
-        {
-            EnsureStyles();
-            float scale = Mathf.Min(Screen.width / 1080f, Screen.height / 1920f);
-            Matrix4x4 oldMatrix = GUI.matrix;
-            GUI.matrix = Matrix4x4.TRS(Vector3.zero, Quaternion.identity, new Vector3(scale, scale, 1f));
-            float width = Screen.width / scale;
-
-            GUI.DrawTexture(new Rect(0, 0, width, Screen.height / scale), panelTexture, ScaleMode.StretchToFill);
-            GUI.Label(new Rect(50, 35, width - 100, 90), "BREW & BULLETS", titleStyle);
-            GUI.Label(new Rect(50, 130, width - 100, 65), $"$ {state.money}     BEER {state.beer}     AMMO {state.ammo}", resourceStyle);
-            GUI.Label(new Rect(50, 200, width - 100, 45), $"Territory {state.OwnedCount}/9    Next raid {Mathf.CeilToInt(state.raidCountdown)}s", labelStyle);
-
-            DrawDistricts(width);
-            DrawUpgrades(width);
-
-            string status = Time.unscaledTime < messageUntil ? message : "Tap a district to capture it. Rival: 18 beer + 24 ammo. Neutral: 10 + 12.";
-            GUI.Label(new Rect(55, 1610, width - 110, 115), status, labelStyle);
-
-            if (GUI.Button(new Rect(55, 1740, 300, 85), "SAVE", buttonStyle)) { Save(); Notify("Campaign saved."); }
-            if (GUI.Button(new Rect(width - 355, 1740, 300, 85), "NEW GAME", buttonStyle)) ResetCampaign();
-            GUI.matrix = oldMatrix;
-        }
-
-        private void DrawDistricts(float width)
-        {
-            const float size = 260f;
-            const float gap = 25f;
-            float left = (width - (size * 3f + gap * 2f)) / 2f;
-            string[] names = { "OLD PORT", "FOUNDRY", "RAIL YARD", "MARKET", "HQ", "BREWERY", "DOCKS", "WAREHOUSE", "ARMORY" };
+            int money = State.marketLevel;
+            int beer = State.breweryLevel;
+            int ammo = State.armoryLevel;
             for (int i = 0; i < 9; i++)
             {
-                int row = i / 3;
-                int col = i % 3;
-                Rect rect = new Rect(left + col * (size + gap), 300 + row * (size + gap), size, size);
-                Color old = GUI.backgroundColor;
-                GUI.backgroundColor = OwnerColor(state.districts[i]);
-                string owner = state.districts[i] == DistrictOwner.Player ? "YOURS" : state.districts[i].ToString().ToUpperInvariant();
-                if (GUI.Button(rect, names[i] + "\n\n" + owner, buttonStyle)) Capture(i);
-                GUI.backgroundColor = old;
+                if (State.OwnerAt(i) != DistrictOwner.Player || i == 4) continue;
+                switch (GameBalance.Districts[i].Production)
+                {
+                    case ResourceKind.Money: money++; break;
+                    case ResourceKind.Beer: beer++; break;
+                    case ResourceKind.Ammo: ammo++; break;
+                }
             }
+            State.money += money;
+            State.beer += beer;
+            State.ammo += ammo;
+            State.heat = Mathf.Max(0, State.heat - 1);
+            UI.Refresh();
         }
 
-        private void DrawUpgrades(float width)
+        public void SelectDistrict(int index)
         {
-            GUI.Label(new Rect(55, 1185, width - 110, 55), "PRODUCTION", resourceStyle);
-            DrawUpgrade(new Rect(55, 1260, width - 110, 85), "MARKET", state.marketLevel, () => state.marketLevel++);
-            DrawUpgrade(new Rect(55, 1360, width - 110, 85), "BREWERY", state.breweryLevel, () => state.breweryLevel++);
-            DrawUpgrade(new Rect(55, 1460, width - 110, 85), "ARMORY", state.armoryLevel, () => state.armoryLevel++);
-        }
-
-        private void DrawUpgrade(Rect rect, string name, int level, Action upgrade)
-        {
-            int cost = state.UpgradeCost(level);
-            if (GUI.Button(rect, $"{name}  LV.{level}       UPGRADE ${cost}", buttonStyle))
+            if (State.OwnerAt(index) == DistrictOwner.Player)
             {
-                if (!state.TrySpend(cost, 0, 0)) { Notify("Not enough money."); return; }
-                upgrade();
-                Notify(name + " upgraded.");
-                Save();
+                UI.ShowToast(GameBalance.Districts[index].Name + " is secure. " + GameBalance.Districts[index].Reward + ".");
+                Feedback.PlayClick();
+                return;
+            }
+            UI.ShowEncounter(index);
+            Feedback.PlayClick();
+        }
+
+        public void ExecuteTactic(int districtIndex, Tactic tactic)
+        {
+            EncounterResult result = GameBalance.Resolve(State, districtIndex, tactic);
+            if (!result.Attempted)
+            {
+                UI.ShowToast(result.Message);
+                Feedback.PlayDenied();
+                return;
+            }
+            if (result.Success)
+            {
+                Feedback.PlayVictory();
+                Feedback.Vibrate();
+                UI.CloseModal();
+                MaybeTriggerEvent();
+            }
+            else Feedback.PlayDenied();
+            UI.ShowToast(result.Message);
+            SaveAndRefresh();
+        }
+
+        public void Upgrade(string building)
+        {
+            int buildingLevel = building == "Market" ? State.marketLevel : building == "Brewery" ? State.breweryLevel : State.armoryLevel;
+            int cost = State.UpgradeCost(buildingLevel);
+            if (!State.TrySpend(cost, 0, 0))
+            {
+                UI.ShowToast("You need $" + cost + " to upgrade.");
+                Feedback.PlayDenied();
+                return;
+            }
+            if (building == "Market") State.marketLevel++;
+            else if (building == "Brewery") State.breweryLevel++;
+            else State.armoryLevel++;
+            Feedback.PlayVictory();
+            UI.ShowToast(building + " upgraded. Production and tactics improved.");
+            SaveAndRefresh();
+            UI.ShowUpgrades();
+        }
+
+        public void ClaimMission()
+        {
+            if (!GameBalance.MissionComplete(State))
+            {
+                UI.ShowToast("Mission objective is not complete yet.");
+                return;
+            }
+            State.money += 100 + State.missionIndex * 40;
+            State.beer += 25;
+            State.ammo += 25;
+            State.reputation += 10;
+            bool campaignWon = State.missionIndex >= 3;
+            if (campaignWon) BeginNewCampaign();
+            else State.missionIndex++;
+            Feedback.PlayVictory();
+            UI.ShowToast(campaignWon ? "City captured. A stronger rival campaign has begun." : "Mission complete. The city knows your name.");
+            SaveAndRefresh();
+        }
+
+        private void BeginNewCampaign()
+        {
+            State.victories++;
+            State.missionIndex = 0;
+            State.day++;
+            State.heat = 10 + Mathf.Min(30, State.victories * 3);
+            for (int i = 0; i < 9; i++)
+            {
+                State.districtOwners[i] = (int)(i == 4 ? DistrictOwner.Player : (i % 2 == 0 ? DistrictOwner.Rival : DistrictOwner.Neutral));
+                State.districtDefense[i] = Mathf.Clamp(1 + State.victories / 2 + (i == 8 ? 1 : 0), 1, 5);
+                State.districtStars[i] = 0;
+            }
+            State.districtStars[4] = 1;
+        }
+
+        public void EndDay()
+        {
+            State.day++;
+            State.heat = Mathf.Max(0, State.heat - 12);
+            State.money += 8 * State.OwnedCount;
+            ResolveRivalMove();
+            SaveAndRefresh();
+        }
+
+        private void ResolveRivalMove()
+        {
+            if (State.OwnedCount <= 1)
+            {
+                UI.ShowToast("Rivals circle the headquarters, but cannot break it.");
+                return;
+            }
+            int attackCost = 5 + State.OwnedCount * 2 + State.heat / 10;
+            if (State.ammo >= attackCost)
+            {
+                State.ammo -= attackCost;
+                UI.ShowToast("Rival raid repelled. -" + attackCost + " ammunition.");
+                Feedback.PlayRaid();
+                SaveAndRefresh();
+                return;
+            }
+            for (int offset = 0; offset < 9; offset++)
+            {
+                int index = (State.day + offset) % 9;
+                if (index == 4 || State.OwnerAt(index) != DistrictOwner.Player) continue;
+                State.districtOwners[index] = (int)DistrictOwner.Rival;
+                State.districtDefense[index] = Mathf.Min(5, State.districtDefense[index] + 1);
+                UI.ShowToast("Rivals reclaimed " + GameBalance.Districts[index].Name + ". Retake it before they fortify.");
+                Feedback.PlayRaid();
+                Feedback.Vibrate();
+                SaveAndRefresh();
+                return;
             }
         }
 
-        private void Capture(int index)
+        private void MaybeTriggerEvent()
         {
-            if (state.districts[index] == DistrictOwner.Player) { Notify("This district already answers to you."); return; }
-            bool rival = state.districts[index] == DistrictOwner.Rival;
-            int beerCost = rival ? 18 : 10;
-            int ammoCost = rival ? 24 : 12;
-            if (!state.TrySpend(0, beerCost, ammoCost)) { Notify($"Need {beerCost} beer and {ammoCost} ammunition."); return; }
-            state.districts[index] = DistrictOwner.Player;
-            Notify(state.OwnedCount == 9 ? "CITY CAPTURED! Your empire is secure—for now." : "District captured. Production increased.");
-            Save();
+            if (Random.value > 0.38f) return;
+            int eventIndex = Random.Range(0, 3);
+            if (eventIndex == 0)
+            {
+                State.money += 50;
+                UI.ShowEvent("HIDDEN LEDGER", "The district accountant changes sides. You recover $50 from a rival safe.");
+            }
+            else if (eventIndex == 1)
+            {
+                State.beer += 18;
+                State.reputation += 5;
+                UI.ShowEvent("STREET FESTIVAL", "A spontaneous celebration fills your kegs and raises your reputation.");
+            }
+            else
+            {
+                State.ammo += 16;
+                State.heat += 5;
+                UI.ShowEvent("UNMARKED CRATES", "Useful supplies arrive at the docks. Someone definitely noticed.");
+            }
         }
 
-        private void ResetCampaign()
+        public void SaveAndRefresh()
         {
-            state = new CampaignState();
-            Save();
-            Notify("A new campaign begins.");
+            CampaignSave.Save(State);
+            UI.Refresh();
         }
 
-        private void Save()
-        {
-            PlayerPrefs.SetString(SaveKey, JsonUtility.ToJson(state));
-            PlayerPrefs.Save();
-        }
-
-        private void Notify(string text)
-        {
-            message = text;
-            messageUntil = Time.unscaledTime + 4f;
-        }
-
-        private static Color OwnerColor(DistrictOwner owner)
-        {
-            if (owner == DistrictOwner.Player) return new Color(0.25f, 0.62f, 0.42f);
-            if (owner == DistrictOwner.Rival) return new Color(0.72f, 0.26f, 0.22f);
-            return new Color(0.45f, 0.46f, 0.48f);
-        }
-
-        private void EnsureStyles()
-        {
-            if (titleStyle != null) return;
-            panelTexture = new Texture2D(1, 1);
-            panelTexture.SetPixel(0, 0, new Color(0.055f, 0.07f, 0.08f));
-            panelTexture.Apply();
-            titleStyle = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleCenter, fontSize = 58, fontStyle = FontStyle.Bold };
-            titleStyle.normal.textColor = new Color(0.96f, 0.72f, 0.20f);
-            resourceStyle = new GUIStyle(titleStyle) { fontSize = 34 };
-            resourceStyle.normal.textColor = Color.white;
-            labelStyle = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleCenter, fontSize = 27, wordWrap = true };
-            labelStyle.normal.textColor = new Color(0.88f, 0.90f, 0.88f);
-            buttonStyle = new GUIStyle(GUI.skin.button) { alignment = TextAnchor.MiddleCenter, fontSize = 28, fontStyle = FontStyle.Bold, wordWrap = true };
-        }
-
-        private void OnApplicationPause(bool paused) { if (paused) Save(); }
-        private void OnApplicationQuit() { Save(); }
+        private void OnApplicationPause(bool paused) { if (paused) CampaignSave.Save(State); }
+        private void OnApplicationQuit() { CampaignSave.Save(State); }
     }
 }
